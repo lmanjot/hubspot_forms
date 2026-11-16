@@ -351,8 +351,108 @@ body {
   border-bottom: none;
 }
 
-.address-suggestion:hover {
-  background: var(--surface-soft);
+.address-suggestion:hover,
+.address-suggestion-active {
+  background: #eef7fb;
+}
+
+.address-suggestion {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: baseline;
+  font-size: 0.92rem;
+}
+
+.address-suggestion span {
+  color: var(--text-muted);
+}
+
+.address-suggestion-manual {
+  color: var(--brand);
+  font-weight: 600;
+  font-size: 0.86rem;
+}
+
+.address-suggestions-note {
+  padding: 10px 12px;
+  color: var(--text-muted);
+  font-size: 0.86rem;
+}
+
+.address-hint {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.address-link {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--brand);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.address-label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 0.85rem;
+}
+
+.address-street-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px;
+  gap: 10px;
+}
+
+.address-confirmed {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 42px;
+  padding: 10px 12px;
+  border: 1px solid var(--brand);
+  border-radius: 10px;
+  background: var(--brand-soft);
+}
+
+.address-confirmed-check {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--brand);
+  position: relative;
+}
+
+.address-confirmed-check::after {
+  content: "";
+  position: absolute;
+  left: 7px;
+  top: 4px;
+  width: 5px;
+  height: 9px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.address-confirmed-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  font-size: 0.92rem;
+}
+
+.address-confirmed-text span {
+  color: var(--text-muted);
 }
 
 .input:focus,

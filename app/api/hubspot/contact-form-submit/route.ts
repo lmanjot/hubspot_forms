@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { normalizeBirthdateForHubSpot } from "../../../medical_questionnaire/birthdate";
 import type { Language } from "../../../medical_questionnaire/schema";
+import { splitStreetAndNumber } from "../../../medical_questionnaire/address";
 
 const HUBSPOT_BASE = "https://api.hubapi.com";
 
@@ -203,6 +204,15 @@ export async function POST(req: NextRequest) {
   if (!body.contactId) {
     return NextResponse.json(
       { error: "Missing contactId for contact update" },
+      { status: 400 }
+    );
+  }
+
+  // Our factoring partner rejects addresses without a house number.
+  const submittedAddress = (body.values?.address ?? "").trim();
+  if (submittedAddress && !splitStreetAndNumber(submittedAddress).number) {
+    return NextResponse.json(
+      { error: "Address must include a house number" },
       { status: 400 }
     );
   }

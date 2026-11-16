@@ -14,6 +14,15 @@ import {
   type Language,
   type QuestionDef,
 } from "./schema";
+import AddressField from "./AddressField";
+import {
+  findMatchingSwissAddress,
+  joinStreetAndNumber,
+  splitStreetAndNumber,
+  validateAddress,
+  type AddressMode,
+  type AddressParts,
+} from "./address";
 
 type FormState = Record<string, string>;
 type FormErrors = Record<string, string>;
@@ -22,13 +31,6 @@ type PhoneCountry = {
   iso: string;
   label: string;
   dial: string;
-};
-
-type AddressSuggestion = {
-  label: string;
-  street: string;
-  zip: string;
-  city: string;
 };
 
 const PHONE_COUNTRIES: PhoneCountry[] = [
@@ -41,6 +43,7 @@ const PHONE_COUNTRIES: PhoneCountry[] = [
   { iso: "GB", label: "United Kingdom", dial: "+44" },
   { iso: "US", label: "United States", dial: "+1" },
 ];
+const ADDRESS_FIELD_NAMES = new Set(["address", "zip", "city"]);
 const PRIORITY_PHONE_ISOS = ["CH", "DE", "FR", "IT", "AT", "ES"] as const;
 
 function isLongField(question: QuestionDef) {
@@ -84,9 +87,8 @@ export default function MedicalQuestionnaireContent() {
   const [phoneCountries, setPhoneCountries] = useState<PhoneCountry[]>(PHONE_COUNTRIES);
   const [phoneDropdownOpen, setPhoneDropdownOpen] = useState(false);
   const [phoneCountrySearch, setPhoneCountrySearch] = useState("");
-  const [addressSuggestions, setAddressSuggestions] = useState<AddressSuggestion[]>([]);
-  const [addressLoading, setAddressLoading] = useState(false);
-  const [addressFocused, setAddressFocused] = useState(false);
+  const [addressMode, setAddressMode] = useState<AddressMode>("search");
+  const [addressParts, setAddressParts] = useState<AddressParts>({ street: "", number: "" });
   const phoneDropdownRef = useRef<HTMLDivElement | null>(null);
   const stepHistorySourceRef = useRef<"app" | "pop" | null>(null);
 
@@ -236,12 +238,35 @@ export default function MedicalQuestionnaireContent() {
     setPhoneCountrySearch("");
   }
 
-  function applyAddressSuggestion(item: AddressSuggestion) {
-    updateValue("address", item.street || item.label);
-    if (item.zip) updateValue("zip", item.zip);
-    if (item.city) updateValue("city", item.city);
-    setAddressSuggestions([]);
-    setAddressFocused(false);
+  function patchValues(patch: Record<string, string>) {
+    setValues((prev) => ({ ...prev, ...patch }));
+  }
+
+  // An address already stored in HubSpot counts as confirmed only if it matches the
+  // official Swiss register exactly; otherwise the patient sees it in manual mode.
+  async function classifyExistingAddress(address: string, zip: string, city: string) {
+    if (!address.trim()) {
+      setAddressMode("search");
+      return;
+    }
+    try {
+      const match = await findMatchingSwissAddress(address, zip, city);
+      if (match) {
+        setAddressParts({ street: match.street, number: match.number });
+        patchValues({
+          address: joinStreetAndNumber(match),
+          zip: match.zip,
+          city: match.city,
+          country: "Switzerland",
+        });
+        setAddressMode("verified");
+        return;
+      }
+    } catch (err) {
+      console.error("Address verification error", err);
+    }
+    setAddressParts(splitStreetAndNumber(address));
+    setAddressMode("manual");
   }
 
   async function persistDraft() {
@@ -278,7 +303,7 @@ export default function MedicalQuestionnaireContent() {
       setLoadingError(null);
 
       try {
-        const query = ALL_MEDICAL_FIELD_NAMES
+        const query = [...ALL_MEDICAL_FIELD_NAMES, "country"]
           .map((name) => `properties=${encodeURIComponent(name)}`)
           .join("&");
 
@@ -296,7 +321,7 @@ export default function MedicalQuestionnaireContent() {
         const props = contactJson.properties || {};
         const initialValues: FormState = {};
 
-        for (const name of ALL_MEDICAL_FIELD_NAMES) {
+        for (const name of [...ALL_MEDICAL_FIELD_NAMES, "country"]) {
           const value = props[name];
           if (value !== null && value !== undefined) {
             let s = String(value);
@@ -312,6 +337,11 @@ export default function MedicalQuestionnaireContent() {
             setPhoneCountryIso(parsed.iso);
             setPhoneInputValue(`${parsed.dial}${parsed.local}`);
           }
+          await classifyExistingAddress(
+            initialValues.address ?? "",
+            initialValues.zip ?? "",
+            initialValues.city ?? ""
+          );
         }
       } catch (err: unknown) {
         console.error("Contact load error", err);
@@ -449,66 +479,6 @@ export default function MedicalQuestionnaireContent() {
     return () => document.removeEventListener("mousedown", handleOutsideClick);
   }, []);
 
-  useEffect(() => {
-    if (step !== 1) return;
-    const query = (values.address ?? "").trim();
-    if (query.length < 3 || !addressFocused) {
-      setAddressSuggestions([]);
-      setAddressLoading(false);
-      return;
-    }
-
-    const timeout = setTimeout(async () => {
-      try {
-        setAddressLoading(true);
-        const countrycodes = "ch";
-        const url = new URL("https://nominatim.openstreetmap.org/search");
-        url.searchParams.set("format", "jsonv2");
-        url.searchParams.set("addressdetails", "1");
-        url.searchParams.set("limit", "6");
-        url.searchParams.set("countrycodes", countrycodes);
-        url.searchParams.set("q", query);
-
-        const res = await fetch(url.toString());
-        if (!res.ok) return;
-        const json = (await res.json()) as Array<{
-          display_name?: string;
-          address?: {
-            road?: string;
-            house_number?: string;
-            postcode?: string;
-            city?: string;
-            town?: string;
-            village?: string;
-          };
-        }>;
-
-        const suggestions: AddressSuggestion[] = json.map((item) => {
-          const road = item.address?.road ?? "";
-          const house = item.address?.house_number ?? "";
-          const street = `${road}${house ? ` ${house}` : ""}`.trim();
-          const city =
-            item.address?.city ?? item.address?.town ?? item.address?.village ?? "";
-          const zip = item.address?.postcode ?? "";
-          return {
-            label: `${street}${zip || city ? ", " : ""}${zip} ${city}`.trim(),
-            street: street || item.display_name || "",
-            zip,
-            city,
-          };
-        });
-
-        setAddressSuggestions(suggestions);
-      } catch (err) {
-        console.error("Address autocomplete error", err);
-      } finally {
-        setAddressLoading(false);
-      }
-    }, 350);
-
-    return () => clearTimeout(timeout);
-  }, [values.address, step, addressFocused]);
-
   const requiredFieldsByStep = useMemo(() => {
     return currentStepQuestions.filter((q) => q.required);
   }, [currentStepQuestions]);
@@ -517,6 +487,7 @@ export default function MedicalQuestionnaireContent() {
     const nextErrors: FormErrors = {};
 
     for (const field of requiredFieldsByStep) {
+      if (ADDRESS_FIELD_NAMES.has(field.name)) continue;
       const value = values[field.name] ?? "";
       if (value.trim().length === 0) {
         nextErrors[field.name] = tRequired;
@@ -538,6 +509,7 @@ export default function MedicalQuestionnaireContent() {
       if (phoneDigits.length < 7 || phoneDigits.length > 20) {
         nextErrors.phone = tPhoneInvalid;
       }
+      Object.assign(nextErrors, validateAddress(addressMode, addressParts, values, language));
     }
 
     return nextErrors;
@@ -672,6 +644,29 @@ export default function MedicalQuestionnaireContent() {
               const value = values[fieldKey] ?? "";
               const error = errors[fieldKey];
               const isFullWidth = isLongField(q);
+
+              if (fieldKey === "zip" || fieldKey === "city") return null;
+              if (fieldKey === "address") {
+                return (
+                  <AddressField
+                    key={fieldKey}
+                    language={language}
+                    mode={addressMode}
+                    parts={addressParts}
+                    values={values}
+                    errors={{
+                      address: errors.address,
+                      address_number: errors.address_number,
+                      zip: errors.zip,
+                      city: errors.city,
+                      country: errors.country,
+                    }}
+                    onModeChange={setAddressMode}
+                    onPartsChange={setAddressParts}
+                    onValuesChange={patchValues}
+                  />
+                );
+              }
 
               if (q.fieldType === "radio" && q.options) {
                 return (
@@ -845,47 +840,12 @@ export default function MedicalQuestionnaireContent() {
                       {q.label} {q.required && <span className="field-required">*</span>}
                     </label>
                   </div>
-                  {fieldKey === "address" ? (
-                    <div className="address-autocomplete">
-                      <input
-                        type={inputTypeFor(q.fieldType)}
-                        className="input"
-                        value={value}
-                        onChange={(e) => updateValue(fieldKey, e.target.value)}
-                        onFocus={() => setAddressFocused(true)}
-                        onBlur={() => {
-                          setTimeout(() => setAddressFocused(false), 120);
-                        }}
-                      />
-                      {addressFocused && addressLoading && (
-                        <div className="address-loading">
-                          {language === "de" ? "Adressen werden geladen..." : "Loading addresses..."}
-                        </div>
-                      )}
-                      {addressFocused && !addressLoading && addressSuggestions.length > 0 && (
-                        <div className="address-suggestions">
-                          {addressSuggestions.map((item) => (
-                            <button
-                              key={`${item.label}-${item.zip}-${item.city}`}
-                              type="button"
-                              className="address-suggestion"
-                              onMouseDown={(e) => e.preventDefault()}
-                              onClick={() => applyAddressSuggestion(item)}
-                            >
-                              {item.label}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <input
-                      type={inputTypeFor(q.fieldType)}
-                      className="input"
-                      value={value}
-                      onChange={(e) => updateValue(fieldKey, e.target.value)}
-                    />
-                  )}
+                  <input
+                    type={inputTypeFor(q.fieldType)}
+                    className="input"
+                    value={value}
+                    onChange={(e) => updateValue(fieldKey, e.target.value)}
+                  />
                   {error && <div className="field-error">{error}</div>}
                 </div>
               );
