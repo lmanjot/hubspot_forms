@@ -25,6 +25,33 @@ type CompletedPrescription = {
 
 type HistoryEntry = PrescriptionHistoryEntry & { downloadUrl: string | null };
 
+type LabelMedication = { name: string; usage?: string; remarks?: string };
+
+// Zebra ZD411 label page (Mara-Care/zebra-label-print), also used by the HubSpot contact card and
+// the front desk. One 57 x 32 mm label per medication; prints through Zebra Browser Print on this PC.
+const LABEL_PRINT_URL = "https://zebra-label-print.vercel.app/";
+
+// A popup, not an iframe: inside one the browser may stop the page from reaching Browser Print.
+function openMedicationLabels(patient: PatientInfo | null, medications: LabelMedication[]) {
+  const meds = medications
+    .filter((med) => med.name.trim())
+    .map((med) => ({ name: med.name.trim(), usage: med.usage?.trim() ?? "", remarks: med.remarks?.trim() ?? "" }));
+  if (!meds.length) return;
+  const url = new URL(LABEL_PRINT_URL);
+  if (patient?.firstname) url.searchParams.set("firstname", patient.firstname);
+  if (patient?.lastname) url.searchParams.set("lastname", patient.lastname);
+  const birthdate = patient ? formatBirthdateForDisplay(patient.birthdate) : "";
+  if (birthdate) url.searchParams.set("birthdate", birthdate);
+  url.searchParams.set("lang", "de");
+  url.searchParams.set("meds", JSON.stringify(meds));
+  const width = 560;
+  const height = Math.min(900, 330 + meds.length * 210);
+  const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
+  const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
+  const win = window.open(url.toString(), "medication-labels", `width=${width},height=${height},left=${left},top=${top}`);
+  if (!win) window.open(url.toString(), "_blank");
+}
+
 function formatHistoryDateShort(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
@@ -51,9 +78,11 @@ function formatCreator(entry: HistoryEntry): string | null {
 function HistoryRow({
   entry,
   onCopy,
+  onPrintLabels,
 }: {
   entry: HistoryEntry;
   onCopy: (entry: HistoryEntry) => void;
+  onPrintLabels: (entry: HistoryEntry) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const preview = diagnosisPreview(entry.diagnosis);
@@ -123,6 +152,14 @@ function HistoryRow({
                 onClick={() => onCopy(entry)}
               >
                 Rezept kopieren
+              </button>
+              <button
+                type="button"
+                className="button button-secondary history-action-btn"
+                onClick={() => onPrintLabels(entry)}
+                disabled={entry.medications.length === 0}
+              >
+                Etiketten drucken
               </button>
               {entry.downloadUrl ? (
                 <button
@@ -353,7 +390,12 @@ export default function PrescriptionContent() {
         {!loading && history.length > 0 && (
           <ul className="history-list history-list-compact">
             {history.map((entry) => (
-              <HistoryRow key={entry.id} entry={entry} onCopy={copyPrescription} />
+              <HistoryRow
+                key={entry.id}
+                entry={entry}
+                onCopy={copyPrescription}
+                onPrintLabels={(e) => openMedicationLabels(patient, e.medications)}
+              />
             ))}
           </ul>
         )}
@@ -378,6 +420,18 @@ export default function PrescriptionContent() {
                 verfügbar sein.
               </p>
             )}
+            <button
+              type="button"
+              className="button button-secondary"
+              onClick={() =>
+                openMedicationLabels(
+                  patient,
+                  history.find((entry) => entry.id === completed.id)?.medications ?? medications
+                )
+              }
+            >
+              Etiketten drucken
+            </button>
             <button
               type="button"
               className="button button-secondary"
